@@ -18,7 +18,7 @@ const userModel = new mongoose.Schema({
         type: String,
         default:""
     },
-    default:{
+    gender:{
         type: String,
         enum: ["male","female"],
         required : true

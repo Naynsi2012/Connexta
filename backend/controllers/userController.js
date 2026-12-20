@@ -1,165 +1,227 @@
-import { User } from "../models/userModel.js"
-import bcryptjs from 'bcryptjs'
-import jwt from "jsonwebtoken"
-import { log } from "node:console"
+import { User } from "../models/userModel.js";
+import { Conversation } from "../models/conversationModel.js";
+import bcryptjs from "bcryptjs";
+import jwt from "jsonwebtoken";
+import { getCookieOptions, getJwtSecret } from "../utils/auth.js";
+import { getAvatarUrl, normalizeProfilePhoto } from "../utils/avatar.js";
 
+const publicUser = (user) => ({
+  _id: user._id,
+  username: user.username,
+  fullName: user.fullName,
+  profilePhoto: normalizeProfilePhoto(user),
+  gender: user.gender,
+});
 
-export const register = async (req,res)=>{
+export const register = async (req, res) => {
+  try {
+    const fullName = String(req.body.fullName || "").trim();
+    const username = String(req.body.username || "").trim();
+    const password = String(req.body.password || "");
+    const confirmPassword = String(req.body.confirmPassword ?? req.body.conformPassword ?? "");
+    const gender = String(req.body.gender || "").trim().toLowerCase();
 
-    try{
-        const {fullName , username , password , conformPassword, gender } = req.body
-        
-        if(!fullName || !username || !password || !conformPassword || !gender){
-            return res.status(400).json({
-                message: "All fields are required"
-            })
-        }
-        if(password !== conformPassword){
-            return res.status(400).json({
-                message: "password should match conform password"
-            })
-        }
-
-        const user = await User.findOne({
-            username
-        })
-        if(user){
-            return res.status(400).json({
-                message: "username already exist try diffrent"
-            })
-        }
-
-        // if user is not created
-
-        const hashedpassword = await bcryptjs.hash(password,10);
-
-        // profilephoto
-       const maleProfilePhoto = `https://api.dicebear.com/11.x/adventurer/svg?seed=${encodeURIComponent(username)}&flip=false`;
-       const femaleProfilePhoto = `https://api.dicebear.com/11.x/lorelei/svg?seed=${encodeURIComponent(username)}`;
-
-        const newuser = await User.create({
-            fullName,
-            username,
-            password : hashedpassword,
-            profilePhoto : gender === "male" ? maleProfilePhoto : femaleProfilePhoto,
-            gender
-        })
-
-        return res.status(201).json({
-            message: "User register sucessfully",
-            user : {
-                _id : newuser._id,
-                fullname : newuser.fullName,
-                profilePhoto : newuser.profilePhoto,
-                gender : newuser.gender 
-            }
-        })
-
-
-    }catch(error){
-        console.log(`error : ${error.message}`)
-
-        return res.status(500).json({
-            message : "Internal server error"
-        })
+    if (!fullName || !username || !password || !confirmPassword || !gender) {
+      return res.status(400).json({
+        message: "All fields are required",
+      });
     }
 
-}
+    if (!["male", "female"].includes(gender)) {
+      return res.status(400).json({
+        message: "Gender must be either male or female",
+      });
+    }
 
+    if (password.length < 6) {
+      return res.status(400).json({
+        message: "Password must be at least 6 characters",
+      });
+    }
 
-export const login = async (req,res)=>{
+    if (password !== confirmPassword) {
+      return res.status(400).json({
+        message: "Password must match confirm password",
+      });
+    }
 
-    try{
+    const existingUser = await User.findOne({ username });
+    if (existingUser) {
+      return res.status(400).json({
+        message: "Username already exists, try a different one",
+      });
+    }
 
-        const { username , password } = req.body; 
+    const hashedPassword = await bcryptjs.hash(password, 10);
 
-        if(!username || !password){
-            return res.status(400).json({
-                message: "All fields are required"
-            })
-        }
+    const newUser = await User.create({
+      fullName,
+      username,
+      password: hashedPassword,
+      profilePhoto: getAvatarUrl(username, gender),
+      gender,
+    });
 
-        const user = await User.findOne({
-            username
-        })
+    return res.status(201).json({
+      message: "Account created successfully",
+      user: publicUser(newUser),
+    });
+  } catch (error) {
+    if (error?.code === 11000) {
+      return res.status(400).json({
+        message: "Username already exists, try a different one",
+      });
+    }
+    console.log(`Register error: ${error.message}`);
+    return res.status(500).json({
+      message: "Internal server error",
+    });
+  }
+};
 
-        if(!user){
-            return res.status(400).json({
-                message : "Incorrect username or password",
-                success: false 
-            })
-        }
+export const login = async (req, res) => {
+  try {
+    const username = String(req.body.username || "").trim();
+    const password = String(req.body.password || "");
 
-        const isPasswordMatch = await bcryptjs.compare(password, user.password);
+    if (!username || !password) {
+      return res.status(400).json({
+        message: "All fields are required",
+      });
+    }
 
-        if(!isPasswordMatch){
-            return res.status(400).json({
-                message : "Incorrect username or password",
-                success: false
-            })
-        }
+    const user = await User.findOne({ username });
 
-        const tokenData={
-            userId : user._id
+    if (!user) {
+      return res.status(400).json({
+        message: "Incorrect username or password",
+        success: false,
+      });
+    }
+
+    const isPasswordMatch = await bcryptjs.compare(password, user.password);
+
+    if (!isPasswordMatch) {
+      return res.status(400).json({
+        message: "Incorrect username or password",
+        success: false,
+      });
+    }
+
+    const token = jwt.sign({ userId: user._id }, getJwtSecret(), {
+      expiresIn: "1d",
+    });
+
+    return res
+      .status(200)
+      .cookie("token", token, {
+        ...getCookieOptions(),
+        maxAge: 24 * 60 * 60 * 1000,
+      })
+      .json(publicUser(user));
+  } catch (error) {
+    console.log(`Login error: ${error.message}`);
+    return res.status(500).json({
+      message: "Internal server error",
+    });
+  }
+};
+
+export const logout = (req, res) => {
+  try {
+    return res
+      .status(200)
+      .cookie("token", "", {
+        ...getCookieOptions(),
+        maxAge: 0,
+      })
+      .json({
+        message: "Logged out successfully",
+        success: true,
+      });
+  } catch (error) {
+    console.log(`Logout error: ${error.message}`);
+    return res.status(500).json({
+      message: "Internal server error",
+    });
+  }
+};
+
+export const getOtherusers = async (req, res) => {
+  try {
+    const loggedInUserId = req.id;
+    const search = String(req.query.search || "").trim();
+    const filters = { _id: { $ne: loggedInUserId } };
+
+    if (search) {
+      const safeSearch = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      filters.$or = [
+        { fullName: { $regex: safeSearch, $options: "i" } },
+        { username: { $regex: safeSearch, $options: "i" } },
+      ];
+    }
+
+    const otherUsers = await User.find(filters)
+      .select("-password")
+      .sort({ fullName: 1 });
+
+    // Attach latest message preview & timestamp for each conversation
+    const conversations = await Conversation.find(
+      { participants: loggedInUserId },
+      { participants: 1, messages: { $slice: -1 } }
+    ).populate({
+      path: "messages",
+      select: "message senderId createdAt",
+    });
+
+    const previewByUserId = new Map();
+    for (const convo of conversations) {
+      const otherParticipant = convo.participants.find(
+        (id) => String(id) !== String(loggedInUserId)
+      );
+      if (!otherParticipant) continue;
+      const latest = convo.messages?.[0];
+      if (!latest) continue;
+      previewByUserId.set(String(otherParticipant), {
+        lastMessage: latest.message,
+        lastMessageAt: latest.createdAt,
+        lastMessageSenderId: String(latest.senderId),
+      });
+    }
+
+    const enrichedUsers = otherUsers
+      .map((user) => {
+        const preview = previewByUserId.get(String(user._id));
+        return {
+          ...publicUser(user),
+          lastMessage: preview?.lastMessage || null,
+          lastMessageAt: preview?.lastMessageAt || null,
+          lastMessageSenderId: preview?.lastMessageSenderId || null,
         };
+      })
+      .sort((a, b) => {
+        const timeA = a.lastMessageAt ? new Date(a.lastMessageAt).getTime() : 0;
+        const timeB = b.lastMessageAt ? new Date(b.lastMessageAt).getTime() : 0;
+        if (timeA !== timeB) return timeB - timeA;
+        return a.fullName.localeCompare(b.fullName);
+      });
 
-        const token = jwt.sign(tokenData, process.env.JWT_SECRET_KEY ,{expiresIn : '1d'})
+    return res.status(200).json(enrichedUsers);
+  } catch (error) {
+    console.log(`Get other users error: ${error.message}`);
+    return res.status(500).json({ message: "Internal server error" });
+  }
+};
 
-        // store the token in cookie
-        // token = xy 
-        return res.status(200).cookie("token",token ,{maxAge :1*24*60*60*1000, httpOnly: true, sameSite: 'strict'}).json({
-            _id:user._id,
-            username: user.username,
-            fullname: user.fullName,
-            profilePhoto: user.profilePhoto
-        })
-
+export const getMe = async (req, res) => {
+  try {
+    const user = await User.findById(req.id).select("-password");
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
     }
-    catch(error){
-        console.log(`error : ${error.message}`)
-
-        return res.status(500).json({
-            message: "INternal server error"
-        })
-    }
-}
-
-
-export const logout = (req,res) =>{
-
-    try{
-
-        return res.status(200).cookie("token", "", {
-            maxAge:0,
-            httpOnly: true,
-            sameSite: "strict"
-        }).json({
-            message: "logged out scessfully",
-            success: true
-        })
-
-    }
-    catch(error){
-        console.log(error);
-    }
-}
-
-
-export const getOtherusers = async (req,res)=>{
-
-    try{
-
-        // ne means not equal to other than current user give all user
-        const loggedInUserId = req.id
-        const otherUsers = await User.find({
-            _id : {$ne: loggedInUserId}
-        }).select("-password")
-
-        return res.status(200).json(otherUsers)
-
-    }
-    catch(error){
-        console.log(`message : ${error.message}`)
-    }
-
-}
+    return res.status(200).json(publicUser(user));
+  } catch (error) {
+    console.log(`Get me error: ${error.message}`);
+    return res.status(500).json({ message: "Internal server error" });
+  }
+};
