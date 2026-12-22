@@ -9,8 +9,8 @@
     },
     "api": {
       "root": "backend",
-      "framework": "node",
-      "entrypoint": "index.js"
+      "framework": "container",
+      "entrypoint": "Dockerfile"
     }
   },
   "rewrites": [
