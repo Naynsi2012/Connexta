@@ -9,7 +9,7 @@
     },
     "api": {
       "root": "backend",
-      "framework": "container",
+      "runtime": "container",
       "entrypoint": "Dockerfile"
     }
   },
